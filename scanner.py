@@ -87,7 +87,7 @@ def fetch_nse_fo_list():
 # ----------------------------------------------------------------------------
 # 2. DATA DOWNLOAD
 # ----------------------------------------------------------------------------
-def download_prices(symbols, batch_size=40):
+def download_prices(symbols, batch_size=40, period="2y"):
     """Return {symbol: DataFrame[Open, High, Low, Close, Volume]} from Yahoo Finance."""
     import yfinance as yf
 
@@ -98,7 +98,7 @@ def download_prices(symbols, batch_size=40):
         print(f"  downloading {i + 1}-{i + len(batch)} of {len(tickers)} ...")
         try:
             data = yf.download(
-                batch, period="2y", interval="1d", group_by="ticker",
+                batch, period=period, interval="1d", group_by="ticker",
                 auto_adjust=True, progress=False, threads=True,
             )
         except Exception as e:  # network hiccup: skip this batch, keep going
@@ -258,12 +258,21 @@ def score_stock(df):
             break
 
     pts = int(max(-100, min(100, pts)))
+
+    # --- Stop-loss and target from volatility (ATR) ---
+    tr = pd.concat([h - l, (h - c.shift()).abs(), (l - c.shift()).abs()], axis=1).max(axis=1)
+    atr = float(tr.rolling(14).mean().iloc[-1])
+    going_long = pts >= 0
+    stop = last - 1.5 * atr if going_long else last + 1.5 * atr
+    target = last + 3.0 * atr if going_long else last - 3.0 * atr
     label = "BULLISH" if pts >= 40 else "BEARISH" if pts <= -40 else "NEUTRAL"
     return {
         "Score": pts, "Signal": label, "Close": round(last, 2),
         "Change%": round(day_chg, 2), "RSI": round(rv, 1),
         "VolRatio": round(vr, 2), "Why": ", ".join(why),
         "Breakout": brk, "BrkAgo": brk_ago, "BrkLevel": brk_level, "BrkVol": brk_vol,
+        "Dir": "LONG" if going_long else "SHORT", "ATR%": round(atr / last * 100, 2),
+        "StopLoss": round(stop, 2), "Target": round(target, 2), "Above50": bool(last > e50.iloc[-1]),
     }
 
 
@@ -426,20 +435,105 @@ def news_picks(results):
 
 
 # ----------------------------------------------------------------------------
+# 4c. MARKET TREND (Nifty) AND SECTOR STRENGTH
+# ----------------------------------------------------------------------------
+_SECTOR_LISTS = {
+    "Banks": "HDFCBANK ICICIBANK SBIN KOTAKBANK AXISBANK INDUSINDBK BANDHANBNK BANKBARODA CANBK FEDERALBNK IDFCFIRSTB PNB YESBANK",
+    "Financials": "BAJFINANCE BAJAJFINSV SHRIRAMFIN CHOLAFIN LICHSGFIN MANAPPURAM MUTHOOTFIN MFSL SBILIFE HDFCLIFE ICICIGI ICICIPRULI HDFCAMC PFC RECLTD ABCAPITAL POLICYBZR PAYTM IEX",
+    "IT": "TCS INFY WIPRO HCLTECH TECHM LTIM COFORGE MPHASIS PERSISTENT OFSS NAUKRI",
+    "Auto": "MARUTI TATAMOTORS M&M BAJAJ-AUTO EICHERMOT HEROMOTOCO TVSMOTOR ESCORTS BOSCHLTD",
+    "Pharma": "SUNPHARMA CIPLA DRREDDY DIVISLAB AUROPHARMA BIOCON GLENMARK LAURUSLABS LUPIN TORNTPHARM ZYDUSLIFE APOLLOHOSP",
+    "FMCG": "HINDUNILVR ITC NESTLEIND BRITANNIA TATACONSUM COLPAL DABUR GODREJCP MARICO UBL",
+    "Metals and Mining": "TATASTEEL JSWSTEEL HINDALCO COALINDIA JINDALSTEL NMDC SAIL VEDL",
+    "Oil, Gas, Energy": "RELIANCE ONGC BPCL IOC GAIL PETRONET IGL",
+    "Power": "NTPC POWERGRID TATAPOWER",
+    "Infra and Capital Goods": "LT ADANIENT ADANIPORTS ABB SIEMENS HAVELLS POLYCAB CUMMINSIND BEL HAL CONCOR VOLTAS DIXON ASTRAL",
+    "Cement and Paints": "ULTRACEMCO AMBUJACEM ACC GRASIM ASIANPAINT BERGEPAINT PIDILITIND",
+    "Realty": "DLF GODREJPROP OBEROIRLTY LODHA",
+    "Consumer and Retail": "TITAN TRENT DMART PAGEIND JUBLFOOD INDHOTEL IRCTC INDIGO SUNTV",
+    "Telecom": "BHARTIARTL TATACOMM",
+    "Chemicals": "SRF PIIND UPL TATACHEM",
+}
+SECTORS = {sym: sec for sec, names in _SECTOR_LISTS.items() for sym in names.split()}
+
+
+def fetch_nifty(demo=False):
+    """Nifty 50 daily candles, or None if unavailable."""
+    try:
+        if demo:
+            return demo_prices(["NIFTY"])["NIFTY"]
+        import yfinance as yf
+        df = yf.download("^NSEI", period="2y", interval="1d", auto_adjust=True, progress=False)
+        if isinstance(df.columns, pd.MultiIndex):
+            df.columns = df.columns.get_level_values(0)
+        df = df.dropna(subset=["Close"])
+        return df if len(df) >= 210 else None
+    except Exception:
+        return None
+
+
+def market_overview(results, nifty):
+    """Nifty trend + breadth + strongest/weakest sectors. Returns dict or None."""
+    out = {}
+    if nifty is not None:
+        c = nifty["Close"]
+        e50, e200 = ema(c, 50), ema(c, 200)
+        last = float(c.iloc[-1])
+        chg = (last / float(c.iloc[-2]) - 1) * 100
+        r = float(rsi(c).iloc[-1])
+        if last > e50.iloc[-1] and e50.iloc[-1] > e200.iloc[-1]:
+            label = "BULLISH"
+        elif last < e50.iloc[-1] and e50.iloc[-1] < e200.iloc[-1]:
+            label = "BEARISH"
+        else:
+            label = "SIDEWAYS"
+        out["label"] = label
+        out["detail"] = (f"Nifty {last:,.0f} ({chg:+.1f}% today), "
+                         f"{'above' if last > e50.iloc[-1] else 'below'} 50-day and "
+                         f"{'above' if last > e200.iloc[-1] else 'below'} 200-day average, RSI {r:.0f}")
+    else:
+        out["label"], out["detail"] = "UNKNOWN", "Nifty data not available"
+    out["breadth"] = round(float(results["Above50"].mean()) * 100)
+    out["n_bull"] = int((results["Score"] >= 40).sum())
+    out["n_bear"] = int((results["Score"] <= -40).sum())
+
+    sec = results.assign(Sector=[SECTORS.get(s, "Other") for s in results.index])
+    g = sec[sec["Sector"] != "Other"].groupby("Sector").agg(Score=("Score", "mean"), Day=("Change%", "mean"), N=("Score", "size"))
+    g = g[g["N"] >= 3].sort_values("Score", ascending=False)
+    out["strong"] = [(k, round(v.Score), round(v.Day, 1)) for k, v in g.head(3).iterrows()]
+    out["weak"] = [(k, round(v.Score), round(v.Day, 1)) for k, v in g.tail(3).iloc[::-1].iterrows()]
+    return out
+
+
+def market_text(m):
+    if not m:
+        return ""
+    t = (f"MARKET: Nifty trend {m['label']}\n{m['detail']}\n"
+         f"{m['breadth']}% of F&O stocks above their 50-day average; {m['n_bull']} bullish, {m['n_bear']} bearish signals\n")
+    t += "Strong sectors: " + ", ".join(f"{k} ({sc:+d})" for k, sc, _ in m["strong"]) + "\n"
+    t += "Weak sectors: " + ", ".join(f"{k} ({sc:+d})" for k, sc, _ in m["weak"]) + "\n"
+    if m["label"] == "BEARISH":
+        t += "Caution: market is in a downtrend, so bullish picks are riskier than usual.\n"
+    elif m["label"] == "BULLISH":
+        t += "Market is in an uptrend, which helps bullish picks. Be careful with shorts.\n"
+    return t
+
+
+# ----------------------------------------------------------------------------
 # 5. REPORT
 # ----------------------------------------------------------------------------
-def build_html(bull, bear, total, stamp, brk_up, brk_dn, news_up=None, news_dn=None, news_ok=False):
+def build_html(bull, bear, total, stamp, brk_up, brk_dn, news_up=None, news_dn=None, news_ok=False, mkt=None):
     def table(df, colour):
         rows = ""
         for sym, r in df.iterrows():
             rows += (
                 f"<tr><td><b>{sym}</b></td><td style='color:{colour};font-weight:600'>{r['Score']}</td>"
                 f"<td>{r['Close']}</td><td>{r['Change%']}%</td><td>{r['RSI']}</td>"
-                f"<td>{r['VolRatio']}x</td><td>{r['Why']}</td></tr>"
+                f"<td>{r['VolRatio']}x</td><td>{r['StopLoss']}</td><td>{r['Target']}</td><td>{r['Why']}</td></tr>"
             )
         return (
             "<table><tr><th>Stock</th><th>Score</th><th>Close</th><th>Day</th>"
-            f"<th>RSI</th><th>Volume</th><th>Why</th></tr>{rows}</table>"
+            f"<th>RSI</th><th>Volume</th><th>Stop-loss</th><th>Target</th><th>Why</th></tr>{rows}</table>"
         )
 
     def brk_table(df, colour, word):
@@ -486,6 +580,19 @@ def build_html(bull, bear, total, stamp, brk_up, brk_dn, news_up=None, news_dn=N
     else:
         news_html = '<h2>News</h2><p>News feeds could not be reached this run.</p>'
 
+    mkt_html = ""
+    if mkt:
+        colour = {"BULLISH": "#12805c", "BEARISH": "#c0392b"}.get(mkt["label"], "#8a6d00")
+        strong = ", ".join(f"{k} ({sc:+d})" for k, sc, _ in mkt["strong"])
+        weak = ", ".join(f"{k} ({sc:+d})" for k, sc, _ in mkt["weak"])
+        mkt_html = (
+            f'<div style="background:#fff;border-left:6px solid {colour};padding:12px 16px;margin-top:16px;'
+            f'box-shadow:0 1px 3px rgba(0,0,0,.08)"><b style="color:{colour}">Market trend: {mkt["label"]}</b><br>'
+            f'{mkt["detail"]}<br>{mkt["breadth"]}% of F&amp;O stocks are above their 50-day average. '
+            f'{mkt["n_bull"]} bullish and {mkt["n_bear"]} bearish signals today.<br>'
+            f'<b>Strongest sectors:</b> {strong}<br><b>Weakest sectors:</b> {weak}</div>'
+        )
+
     return f"""<!DOCTYPE html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Stock Scanner</title>
@@ -499,11 +606,14 @@ th{{background:#eef0f3}} .note{{margin-top:28px;color:#889;font-size:12px}}
 </style></head><body>
 <h1>Stock Scanner</h1>
 <div class="sub">{stamp} &middot; {total} stocks scanned &middot; daily charts</div>
+{mkt_html}
 <h2 style="color:#12805c">Bullish (top {len(bull)})</h2>{table(bull, '#12805c')}
 <h2 style="color:#c0392b">Bearish (top {len(bear)})</h2>{table(bear, '#c0392b')}
 <h2 style="color:#12805c">Fresh bullish breakouts ({len(brk_up)})</h2>{brk_table(brk_up, '#12805c', 'BREAKOUT')}
 <h2 style="color:#c0392b">Fresh bearish breakdowns ({len(brk_dn)})</h2>{brk_table(brk_dn, '#c0392b', 'BREAKDOWN')}
 {news_html}
+<div class="note">Stop-loss = 1.5 x the stock's average daily range (ATR) from the close; target = 3 x ATR (reward is twice the risk).
+For bearish picks the levels are mirrored (short side). These are starting suggestions, not guarantees.</div>
 <div class="note">Breakout = close above the previous 20-day high; breakdown = close below the previous 20-day low.
 Volume of 1.5x or more means more people took part, which makes the move more reliable.<br>Rule-based signals from trend, momentum, breakout and volume.
 Not financial advice and not a guarantee. Always check the chart and use a stop-loss.</div>
@@ -513,7 +623,7 @@ Not financial advice and not a guarantee. Always check the chart and use a stop-
 # ----------------------------------------------------------------------------
 # 5b. TELEGRAM ALERT (optional, used for the daily auto-run)
 # ----------------------------------------------------------------------------
-def send_telegram(bull, bear, total, data_date, html_path, brk_up, brk_dn, news_up=None, news_dn=None):
+def send_telegram(bull, bear, total, data_date, html_path, brk_up, brk_dn, news_up=None, news_dn=None, mkt=None):
     token = os.environ.get("TELEGRAM_TOKEN")
     chat = os.environ.get("TELEGRAM_CHAT_ID")
     if not token or not chat:
@@ -521,7 +631,7 @@ def send_telegram(bull, bear, total, data_date, html_path, brk_up, brk_dn, news_
     import requests
 
     def lines(df):
-        return "\n".join(f"{s}  {r['Score']:+d}  {r['Close']}  ({r['Change%']:+.1f}%)"
+        return "\n".join(f"{s}  {r['Score']:+d}  {r['Close']}  SL {r['StopLoss']}  T {r['Target']}"
                          for s, r in df.head(10).iterrows()) or "none"
 
     def brk_lines(df):
@@ -538,7 +648,7 @@ def send_telegram(bull, bear, total, data_date, html_path, brk_up, brk_dn, news_
         return "\n".join(f"{s}  news {int(r['NewsScore']):+d}  chart {int(r['Score']):+d}  {r['Close']}"
                          for s, r in df.head(8).iterrows())
 
-    text = (f"Stock Scanner - data as of {data_date}\n{total} stocks scanned\n\n"
+    text = (f"Stock Scanner - data as of {data_date}\n{total} stocks scanned\n\n{market_text(mkt)}\n"
             f"BULLISH\n{lines(bull)}\n\nBEARISH\n{lines(bear)}\n\n"
             f"BULLISH BREAKOUTS\n{brk_lines(brk_up)}\n\nBEARISH BREAKDOWNS\n{brk_lines(brk_dn)}\n\n"
             f"GOOD NEWS + GOOD CHART\n{news_lines(news_up)}\n\nBAD NEWS + WEAK CHART\n{news_lines(news_dn)}\n\n"
@@ -584,6 +694,9 @@ def main():
     results, news_ok = add_news(results, demo=demo)
     news_up, news_dn = news_picks(results) if news_ok else (None, None)
 
+    results["Sector"] = [SECTORS.get(x, "Other") for x in results.index]
+    mkt = market_overview(results, fetch_nifty(demo))
+
     folder = os.path.dirname(os.path.abspath(__file__))
     results.to_csv(os.path.join(folder, "results.csv"))
 
@@ -595,9 +708,10 @@ def main():
     stamp = f"Data as of {data_date} (run {datetime.now().strftime('%d %b %Y, %I:%M %p')})"
     html_path = os.path.join(folder, "report.html")
     with open(html_path, "w", encoding="utf-8") as f:
-        f.write(build_html(bull, bear, len(results), stamp, brk_up, brk_dn, news_up, news_dn, news_ok))
+        f.write(build_html(bull, bear, len(results), stamp, brk_up, brk_dn, news_up, news_dn, news_ok, mkt))
 
-    cols = ["Score", "Close", "Change%", "RSI", "Why"]
+    cols = ["Score", "Close", "StopLoss", "Target", "RSI", "Why"]
+    print("\n" + market_text(mkt))
     print(f"\n=== BULLISH ({len(bull)}) ===")
     print(bull[cols].to_string() if len(bull) else "none today")
     print(f"\n=== BEARISH ({len(bear)}) ===")
@@ -615,7 +729,7 @@ def main():
         print(news_dn[ncols].to_string() if len(news_dn) else "none")
     print(f"\nScanned {len(results)} stocks. Saved results.csv and report.html in {folder}")
     if not demo:
-        send_telegram(bull, bear, len(results), data_date, html_path, brk_up, brk_dn, news_up, news_dn)
+        send_telegram(bull, bear, len(results), data_date, html_path, brk_up, brk_dn, news_up, news_dn, mkt)
         if not os.environ.get("CI"):
             webbrowser.open("file://" + html_path)
 
