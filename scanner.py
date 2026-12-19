@@ -241,19 +241,36 @@ def score_stock(df):
         vp = 10 if day_chg > 0 else -10
     pts += vp
 
+    # --- Fresh breakout / breakdown in the last 3 sessions ---
+    brk, brk_ago, brk_level, brk_vol = "", "", "", ""
+    for k in range(3):
+        end = len(c) - 1 - k
+        if end < 21:
+            break
+        hi_k = h.iloc[end - 20:end].max()
+        lo_k = l.iloc[end - 20:end].min()
+        vr_k = v.iloc[end] / v.iloc[end - 20:end].mean() if v.iloc[end - 20:end].mean() else 1
+        if c.iloc[end] > hi_k:
+            brk, brk_ago, brk_level, brk_vol = "UP", k, round(hi_k, 2), round(vr_k, 2)
+            break
+        if c.iloc[end] < lo_k:
+            brk, brk_ago, brk_level, brk_vol = "DOWN", k, round(lo_k, 2), round(vr_k, 2)
+            break
+
     pts = int(max(-100, min(100, pts)))
     label = "BULLISH" if pts >= 40 else "BEARISH" if pts <= -40 else "NEUTRAL"
     return {
         "Score": pts, "Signal": label, "Close": round(last, 2),
         "Change%": round(day_chg, 2), "RSI": round(rv, 1),
         "VolRatio": round(vr, 2), "Why": ", ".join(why),
+        "Breakout": brk, "BrkAgo": brk_ago, "BrkLevel": brk_level, "BrkVol": brk_vol,
     }
 
 
 # ----------------------------------------------------------------------------
 # 5. REPORT
 # ----------------------------------------------------------------------------
-def build_html(bull, bear, total, stamp):
+def build_html(bull, bear, total, stamp, brk_up, brk_dn):
     def table(df, colour):
         rows = ""
         for sym, r in df.iterrows():
@@ -265,6 +282,23 @@ def build_html(bull, bear, total, stamp):
         return (
             "<table><tr><th>Stock</th><th>Score</th><th>Close</th><th>Day</th>"
             f"<th>RSI</th><th>Volume</th><th>Why</th></tr>{rows}</table>"
+        )
+
+    def brk_table(df, colour, word):
+        if not len(df):
+            return "<p>None in the last 3 sessions.</p>"
+        rows = ""
+        for sym, r in df.iterrows():
+            when = "Today" if r["BrkAgo"] == 0 else f"{int(r['BrkAgo'])} day(s) ago"
+            strong = " (high volume)" if r["BrkVol"] >= 1.5 else ""
+            rows += (
+                f"<tr><td><b>{sym}</b></td><td style='color:{colour};font-weight:600'>{word}</td>"
+                f"<td>{when}</td><td>{r['BrkLevel']}</td><td>{r['Close']}</td>"
+                f"<td>{r['BrkVol']}x{strong}</td><td>{r['Score']}</td></tr>"
+            )
+        return (
+            "<table><tr><th>Stock</th><th>Type</th><th>When</th><th>Level broken</th>"
+            f"<th>Close</th><th>Volume</th><th>Score</th></tr>{rows}</table>"
         )
 
     return f"""<!DOCTYPE html><html><head><meta charset="utf-8">
@@ -282,7 +316,10 @@ th{{background:#eef0f3}} .note{{margin-top:28px;color:#889;font-size:12px}}
 <div class="sub">{stamp} &middot; {total} stocks scanned &middot; daily charts</div>
 <h2 style="color:#12805c">Bullish (top {len(bull)})</h2>{table(bull, '#12805c')}
 <h2 style="color:#c0392b">Bearish (top {len(bear)})</h2>{table(bear, '#c0392b')}
-<div class="note">Rule-based signals from trend, momentum, breakout and volume.
+<h2 style="color:#12805c">Fresh bullish breakouts ({len(brk_up)})</h2>{brk_table(brk_up, '#12805c', 'BREAKOUT')}
+<h2 style="color:#c0392b">Fresh bearish breakdowns ({len(brk_dn)})</h2>{brk_table(brk_dn, '#c0392b', 'BREAKDOWN')}
+<div class="note">Breakout = close above the previous 20-day high; breakdown = close below the previous 20-day low.
+Volume of 1.5x or more means more people took part, which makes the move more reliable.<br>Rule-based signals from trend, momentum, breakout and volume.
 Not financial advice and not a guarantee. Always check the chart and use a stop-loss.</div>
 </body></html>"""
 
@@ -290,7 +327,7 @@ Not financial advice and not a guarantee. Always check the chart and use a stop-
 # ----------------------------------------------------------------------------
 # 5b. TELEGRAM ALERT (optional, used for the daily auto-run)
 # ----------------------------------------------------------------------------
-def send_telegram(bull, bear, total, data_date, html_path):
+def send_telegram(bull, bear, total, data_date, html_path, brk_up, brk_dn):
     token = os.environ.get("TELEGRAM_TOKEN")
     chat = os.environ.get("TELEGRAM_CHAT_ID")
     if not token or not chat:
@@ -301,8 +338,17 @@ def send_telegram(bull, bear, total, data_date, html_path):
         return "\n".join(f"{s}  {r['Score']:+d}  {r['Close']}  ({r['Change%']:+.1f}%)"
                          for s, r in df.head(10).iterrows()) or "none"
 
+    def brk_lines(df):
+        out = []
+        for sym, r in df.head(10).iterrows():
+            when = "today" if r["BrkAgo"] == 0 else f"{int(r['BrkAgo'])}d ago"
+            hv = " HV" if r["BrkVol"] >= 1.5 else ""
+            out.append(f"{sym}  {r['Close']}  broke {r['BrkLevel']} ({when}{hv})")
+        return "\n".join(out) or "none"
+
     text = (f"Stock Scanner - data as of {data_date}\n{total} stocks scanned\n\n"
             f"BULLISH\n{lines(bull)}\n\nBEARISH\n{lines(bear)}\n\n"
+            f"BULLISH BREAKOUTS\n{brk_lines(brk_up)}\n\nBEARISH BREAKDOWNS\n{brk_lines(brk_dn)}\n\n"
             "Rule-based signals, not advice. Check the chart first.")
     base = f"https://api.telegram.org/bot{token}"
     try:
@@ -348,19 +394,26 @@ def main():
     top = 20
     bull = results[results["Score"] >= 40].head(top)
     bear = results[results["Score"] <= -40].sort_values("Score").head(top)
+    brk_up = results[results["Breakout"] == "UP"].sort_values(["BrkAgo", "BrkVol"], ascending=[True, False]).head(30)
+    brk_dn = results[results["Breakout"] == "DOWN"].sort_values(["BrkAgo", "BrkVol"], ascending=[True, False]).head(30)
     stamp = f"Data as of {data_date} (run {datetime.now().strftime('%d %b %Y, %I:%M %p')})"
     html_path = os.path.join(folder, "report.html")
     with open(html_path, "w", encoding="utf-8") as f:
-        f.write(build_html(bull, bear, len(results), stamp))
+        f.write(build_html(bull, bear, len(results), stamp, brk_up, brk_dn))
 
     cols = ["Score", "Close", "Change%", "RSI", "Why"]
     print(f"\n=== BULLISH ({len(bull)}) ===")
     print(bull[cols].to_string() if len(bull) else "none today")
     print(f"\n=== BEARISH ({len(bear)}) ===")
     print(bear[cols].to_string() if len(bear) else "none today")
+    bcols = ["Close", "BrkLevel", "BrkAgo", "BrkVol"]
+    print(f"\n=== FRESH BULLISH BREAKOUTS ({len(brk_up)}) ===")
+    print(brk_up[bcols].to_string() if len(brk_up) else "none")
+    print(f"\n=== FRESH BEARISH BREAKDOWNS ({len(brk_dn)}) ===")
+    print(brk_dn[bcols].to_string() if len(brk_dn) else "none")
     print(f"\nScanned {len(results)} stocks. Saved results.csv and report.html in {folder}")
     if not demo:
-        send_telegram(bull, bear, len(results), data_date, html_path)
+        send_telegram(bull, bear, len(results), data_date, html_path, brk_up, brk_dn)
         if not os.environ.get("CI"):
             webbrowser.open("file://" + html_path)
 
