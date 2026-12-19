@@ -2,7 +2,6 @@
 Backtest: how often did the scanner's signals actually work in the past?
 ------------------------------------------------------------------------
 Run:   python backtest.py            (about 3-6 minutes, uses real Yahoo data)
-       python backtest.py --demo     (fake data, only to test the program)
 
 For many past days and every F&O stock it asks: "what would the scanner have said
 that evening?"  Then it checks what the stock did afterwards, assuming you buy
@@ -119,10 +118,9 @@ def send_telegram(text):
 
 
 def main():
-    demo = "--demo" in sys.argv
     symbols = S.load_symbols()
-    print(f"Backtesting {len(symbols)} stocks{' (DEMO data)' if demo else ''} ...")
-    prices = S.demo_prices(symbols) if demo else S.download_prices(symbols, period="5y")
+    print(f"Backtesting {len(symbols)} stocks (live Yahoo Finance history) ...")
+    prices = S.download_prices(symbols, period="5y")
     if not prices:
         print("No data downloaded. Check your internet connection.")
         return
@@ -156,8 +154,7 @@ def main():
     lines += ["", "Costs and taxes not included. Past results do not guarantee future results."]
     summary = "\n".join(lines)
     print("\n" + summary)
-    if not demo:
-        send_telegram(summary)
+    send_telegram(summary)
 
 
 if __name__ == "__main__":

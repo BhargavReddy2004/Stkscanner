@@ -119,22 +119,6 @@ def download_prices(symbols, batch_size=40, period="2y"):
     return out
 
 
-def demo_prices(symbols):
-    """Fake random-walk data so you can test the program without internet."""
-    rng = np.random.default_rng(42)
-    out = {}
-    idx = pd.bdate_range(end=pd.Timestamp.today().normalize(), periods=500)
-    for s in symbols:
-        drift = rng.normal(0, 0.0007)
-        close = 100 * np.exp(np.cumsum(rng.normal(drift, 0.015, len(idx))))
-        high = close * (1 + rng.uniform(0, 0.015, len(idx)))
-        low = close * (1 - rng.uniform(0, 0.015, len(idx)))
-        opn = close * (1 + rng.normal(0, 0.005, len(idx)))
-        vol = rng.integers(5e5, 5e6, len(idx)).astype(float)
-        out[s] = pd.DataFrame({"Open": opn, "High": high, "Low": low, "Close": close, "Volume": vol}, index=idx)
-    return out
-
-
 # ----------------------------------------------------------------------------
 # 3. INDICATORS (written by hand, no extra libraries needed)
 # ----------------------------------------------------------------------------
@@ -396,11 +380,9 @@ def match_headlines(headlines, symbol):
     return [h for h in headlines if any(p.search(h.lower()) for p in pats)]
 
 
-def add_news(results, demo=False):
+def add_news(results):
     """Add NewsScore / NewsCount / Headline columns to the results table."""
     results["NewsScore"], results["NewsCount"], results["Headline"] = 0, 0, ""
-    if demo:
-        return results, True
     general = fetch_general_news()
     # extra per-stock searches for the stocks that matter most (best/worst charts + breakouts)
     focus = set(results.sort_values("Score", ascending=False).head(25).index)
@@ -457,11 +439,9 @@ _SECTOR_LISTS = {
 SECTORS = {sym: sec for sec, names in _SECTOR_LISTS.items() for sym in names.split()}
 
 
-def fetch_nifty(demo=False):
+def fetch_nifty():
     """Nifty 50 daily candles, or None if unavailable."""
     try:
-        if demo:
-            return demo_prices(["NIFTY"])["NIFTY"]
         import yfinance as yf
         df = yf.download("^NSEI", period="2y", interval="1d", auto_adjust=True, progress=False)
         if isinstance(df.columns, pd.MultiIndex):
@@ -668,10 +648,9 @@ def send_telegram(bull, bear, total, data_date, html_path, brk_up, brk_dn, news_
 # 6. MAIN
 # ----------------------------------------------------------------------------
 def main():
-    demo = "--demo" in sys.argv
     symbols = load_symbols()
-    print(f"Scanning {len(symbols)} stocks{' (DEMO data)' if demo else ''} ...")
-    prices = demo_prices(symbols) if demo else download_prices(symbols)
+    print(f"Scanning {len(symbols)} stocks (live data from Yahoo Finance) ...")
+    prices = download_prices(symbols)
     if not prices:
         print("\nNo data downloaded. Check your internet connection and that yfinance is installed:")
         print("   python -m pip install --upgrade yfinance")
@@ -679,7 +658,7 @@ def main():
 
     data_date = max(df.index[-1] for df in prices.values()).strftime("%d %b %Y")
     age_days = (pd.Timestamp.today().normalize() - max(df.index[-1] for df in prices.values()).normalize()).days
-    if not demo and age_days > 4:
+    if age_days > 4:
         print(f"Latest data is from {data_date} ({age_days} days old). Skipping, market data looks stale.")
         return
 
@@ -691,11 +670,11 @@ def main():
     results = pd.DataFrame.from_dict(rows, orient="index").sort_values("Score", ascending=False)
     results.index.name = "Stock"
 
-    results, news_ok = add_news(results, demo=demo)
+    results, news_ok = add_news(results)
     news_up, news_dn = news_picks(results) if news_ok else (None, None)
 
     results["Sector"] = [SECTORS.get(x, "Other") for x in results.index]
-    mkt = market_overview(results, fetch_nifty(demo))
+    mkt = market_overview(results, fetch_nifty())
 
     folder = os.path.dirname(os.path.abspath(__file__))
     results.to_csv(os.path.join(folder, "results.csv"))
@@ -728,10 +707,9 @@ def main():
         print(f"\n=== BAD NEWS + WEAK CHART ({len(news_dn)}) ===")
         print(news_dn[ncols].to_string() if len(news_dn) else "none")
     print(f"\nScanned {len(results)} stocks. Saved results.csv and report.html in {folder}")
-    if not demo:
-        send_telegram(bull, bear, len(results), data_date, html_path, brk_up, brk_dn, news_up, news_dn, mkt)
-        if not os.environ.get("CI"):
-            webbrowser.open("file://" + html_path)
+    send_telegram(bull, bear, len(results), data_date, html_path, brk_up, brk_dn, news_up, news_dn, mkt)
+    if not os.environ.get("CI"):
+        webbrowser.open("file://" + html_path)
 
 
 if __name__ == "__main__":
