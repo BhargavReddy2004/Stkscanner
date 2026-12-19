@@ -26,6 +26,8 @@ from datetime import datetime
 import numpy as np
 import pandas as pd
 
+from patterns import best_pattern
+
 # ----------------------------------------------------------------------------
 # 1. STOCK LIST  (NSE F&O stocks, edit freely or use stocks.txt)
 # ----------------------------------------------------------------------------
@@ -250,6 +252,7 @@ def score_stock(df):
     stop = last - 1.5 * atr if going_long else last + 1.5 * atr
     target = last + 3.0 * atr if going_long else last - 3.0 * atr
     label = "BULLISH" if pts >= 40 else "BEARISH" if pts <= -40 else "NEUTRAL"
+    pat = best_pattern(df)
     return {
         "Score": pts, "Signal": label, "Close": round(last, 2),
         "Change%": round(day_chg, 2), "RSI": round(rv, 1),
@@ -257,6 +260,9 @@ def score_stock(df):
         "Breakout": brk, "BrkAgo": brk_ago, "BrkLevel": brk_level, "BrkVol": brk_vol,
         "Dir": "LONG" if going_long else "SHORT", "ATR%": round(atr / last * 100, 2),
         "StopLoss": round(stop, 2), "Target": round(target, 2), "Above50": bool(last > e50.iloc[-1]),
+        "Pattern": pat["name"] if pat else "", "PatBias": pat["bias"] if pat else "",
+        "PatStatus": pat["status"] if pat else "",
+        "PatTarget": round(pat["target"], 2) if pat else "", "PatStop": round(pat["stop"], 2) if pat else "",
     }
 
 
@@ -513,6 +519,9 @@ def fo_ideas(results, mkt, n=5):
     rank += same_dir * (brk_ago.eq(0) * 15 + brk_ago.between(1, 2) * 8 + (brk_vol >= 1.5) * 10)
     if "NewsScore" in d.columns:
         rank += (d["NewsScore"] * sign).clip(-2, 2) * 5
+    pb = d["PatBias"].map({"BULL": 1, "BEAR": -1}).fillna(0)
+    pst = d["PatStatus"].map({"breakout": 12, "forming": 5, "candle": 3}).fillna(0)
+    rank += (pb == sign) * pst - ((pb == -sign) & (pst >= 5)) * 8
     label = (mkt or {}).get("label", "UNKNOWN")
     if label == "BULLISH":
         rank += sign * 5
@@ -520,16 +529,30 @@ def fo_ideas(results, mkt, n=5):
         rank -= sign * 5
     d["Rank"] = rank
     d = d.sort_values("Rank", ascending=False).head(n).copy()
+    has_pat = d["Pattern"] != ""
+    d.loc[has_pat, "Why"] = d.loc[has_pat, "Why"] + ", pattern: " + d.loc[has_pat, "Pattern"] + " (" + d.loc[has_pat, "PatStatus"] + ")"
     d["Idea"] = d["Dir"].map({"LONG": "Buy CALL / long futures", "SHORT": "Buy PUT / short futures"})
     d["ToSL%"] = ((d["StopLoss"] - d["Close"]).abs() / d["Close"] * 100).round(1)
     d["ToTarget%"] = ((d["Target"] - d["Close"]).abs() / d["Close"] * 100).round(1)
     return d
 
 
+def pattern_list(results, n=10):
+    """Stocks with a chart pattern, most reliable status first, chart-score-agreeing first."""
+    d = results[results["Pattern"] != ""].copy()
+    if d.empty:
+        return d
+    d["_st"] = d["PatStatus"].map({"breakout": 3, "forming": 2, "candle": 1})
+    d["_agree"] = ((d["PatBias"] == "BULL") & (d["Score"] > 0)) | ((d["PatBias"] == "BEAR") & (d["Score"] < 0))
+    d["_abs"] = d["Score"].abs()
+    d = d.sort_values(["_st", "_agree", "_abs"], ascending=False).head(n)
+    return d.drop(columns=["_st", "_agree", "_abs"])
+
+
 # ----------------------------------------------------------------------------
 # 5. REPORT
 # ----------------------------------------------------------------------------
-def build_html(bull, bear, total, stamp, brk_up, brk_dn, news_up=None, news_dn=None, news_ok=False, mkt=None, fo=None):
+def build_html(bull, bear, total, stamp, brk_up, brk_dn, news_up=None, news_dn=None, news_ok=False, mkt=None, fo=None, pat=None):
     def table(df, colour):
         rows = ""
         for sym, r in df.iterrows():
@@ -611,6 +634,20 @@ def build_html(bull, bear, total, stamp, brk_up, brk_dn, news_up=None, news_dn=N
         fo_html = ('<h2>Top F&amp;O ideas (a starting point, not a rule)</h2><table><tr><th>Stock</th><th>Idea</th>'
                    '<th>Price</th><th>Stop-loss</th><th>Target</th><th>Why</th></tr>' + rows + '</table>')
 
+    pat_html = ""
+    if pat is not None and len(pat):
+        rows = ""
+        for sym, r in pat.iterrows():
+            colour = "#12805c" if r["PatBias"] == "BULL" else "#c0392b"
+            rows += (f"<tr><td><b>{sym}</b></td><td style='color:{colour};font-weight:600'>{r['Pattern']}"
+                     f" ({'bullish' if r['PatBias'] == 'BULL' else 'bearish'})</td><td>{r['PatStatus']}</td>"
+                     f"<td>{r['Close']}</td><td>{r['PatTarget']}</td><td>{r['PatStop']}</td></tr>")
+        pat_html = ('<h2>Chart patterns spotted</h2><table><tr><th>Stock</th><th>Pattern</th><th>Status</th>'
+                    '<th>Price</th><th>Usual target</th><th>Invalidated if price goes past</th></tr>' + rows +
+                    '</table><div class="note">breakout = price just broke the key level; forming = pattern is in place and '
+                    'price is near the trigger; candle = candlestick reversal on the latest candle. The target is the '
+                    'pattern\'s usual measured move, not a promise.</div>')
+
     return f"""<!DOCTYPE html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Stock Scanner</title>
@@ -626,6 +663,7 @@ th{{background:#eef0f3}} .note{{margin-top:28px;color:#889;font-size:12px}}
 <div class="sub">{stamp} &middot; {total} stocks scanned &middot; daily charts</div>
 {mkt_html}
 {fo_html}
+{pat_html}
 <h2 style="color:#12805c">Bullish (top {len(bull)})</h2>{table(bull, '#12805c')}
 <h2 style="color:#c0392b">Bearish (top {len(bear)})</h2>{table(bear, '#c0392b')}
 <h2 style="color:#12805c">Fresh bullish breakouts ({len(brk_up)})</h2>{brk_table(brk_up, '#12805c', 'BREAKOUT')}
@@ -642,7 +680,7 @@ Not financial advice and not a guarantee. Always check the chart and use a stop-
 # ----------------------------------------------------------------------------
 # 5b. TELEGRAM ALERT (optional, used for the daily auto-run)
 # ----------------------------------------------------------------------------
-def send_telegram(bull, bear, total, data_date, html_path, brk_up, brk_dn, news_up=None, news_dn=None, mkt=None, fo=None):
+def send_telegram(bull, bear, total, data_date, html_path, brk_up, brk_dn, news_up=None, news_dn=None, mkt=None, fo=None, pat=None):
     token = os.environ.get("TELEGRAM_TOKEN")
     chat = os.environ.get("TELEGRAM_CHAT_ID")
     if not token or not chat:
@@ -684,6 +722,15 @@ def send_telegram(bull, bear, total, data_date, html_path, brk_up, brk_dn, news_
     base = f"https://api.telegram.org/bot{token}"
     try:
         requests.post(f"{base}/sendMessage", data={"chat_id": chat, "text": text}, timeout=30)
+        if pat is not None and len(pat):
+            names = {"BULL": "bullish", "BEAR": "bearish"}
+            lines = ["CHART PATTERNS SPOTTED (usual outcome = measured-move target)\n"]
+            for sym, r in pat.iterrows():
+                lines.append(f"{sym}: {r['Pattern']} ({names[r['PatBias']]}, {r['PatStatus']})\n"
+                             f"   price {r['Close']}  target {r['PatTarget']}  fails if past {r['PatStop']}")
+            lines.append("\nbreakout = key level just broken; forming = near trigger; candle = candlestick signal. "
+                         "Patterns found by rules can be wrong, so check the chart.")
+            requests.post(f"{base}/sendMessage", data={"chat_id": chat, "text": "\n".join(lines)[:4000]}, timeout=30)
         with open(html_path, "rb") as f:
             requests.post(f"{base}/sendDocument", data={"chat_id": chat},
                           files={"document": ("report.html", f)}, timeout=60)
@@ -724,6 +771,7 @@ def main():
     results["Sector"] = [SECTORS.get(x, "Other") for x in results.index]
     mkt = market_overview(results, fetch_nifty())
     fo = fo_ideas(results, mkt)
+    pats = pattern_list(results)
 
     folder = os.path.dirname(os.path.abspath(__file__))
     results.to_csv(os.path.join(folder, "results.csv"))
@@ -736,11 +784,13 @@ def main():
     stamp = f"Data as of {data_date} (run {datetime.now().strftime('%d %b %Y, %I:%M %p')})"
     html_path = os.path.join(folder, "report.html")
     with open(html_path, "w", encoding="utf-8") as f:
-        f.write(build_html(bull, bear, len(results), stamp, brk_up, brk_dn, news_up, news_dn, news_ok, mkt, fo))
+        f.write(build_html(bull, bear, len(results), stamp, brk_up, brk_dn, news_up, news_dn, news_ok, mkt, fo, pats))
 
     cols = ["Score", "Close", "StopLoss", "Target", "RSI", "Why"]
     print("\n" + market_text(mkt))
-    print("=== TOP F&O IDEAS ===")
+    print("\n=== CHART PATTERNS ===")
+    print(pats[["Pattern", "PatBias", "PatStatus", "Close", "PatTarget", "PatStop"]].to_string() if len(pats) else "none")
+    print("\n=== TOP F&O IDEAS ===")
     print(fo[["Idea", "Close", "StopLoss", "Target", "Why"]].to_string() if len(fo) else "none today")
     print(f"\n=== BULLISH ({len(bull)}) ===")
     print(bull[cols].to_string() if len(bull) else "none today")
@@ -758,7 +808,7 @@ def main():
         print(f"\n=== BAD NEWS + WEAK CHART ({len(news_dn)}) ===")
         print(news_dn[ncols].to_string() if len(news_dn) else "none")
     print(f"\nScanned {len(results)} stocks. Saved results.csv and report.html in {folder}")
-    send_telegram(bull, bear, len(results), data_date, html_path, brk_up, brk_dn, news_up, news_dn, mkt, fo)
+    send_telegram(bull, bear, len(results), data_date, html_path, brk_up, brk_dn, news_up, news_dn, mkt, fo, pats)
     if not os.environ.get("CI"):
         webbrowser.open("file://" + html_path)
 

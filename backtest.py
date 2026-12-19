@@ -50,7 +50,8 @@ def collect(prices):
             if not entry or np.isnan(entry):
                 continue
             row = {"Stock": sym, "Date": df.index[i], "Score": res["Score"],
-                   "Breakout": res["Breakout"], "BrkAgo": res["BrkAgo"], "BrkVol": res["BrkVol"]}
+                   "Breakout": res["Breakout"], "BrkAgo": res["BrkAgo"], "BrkVol": res["BrkVol"],
+                   "PatBias": res["PatBias"], "PatStatus": res["PatStatus"]}
             for n in HORIZONS:
                 row[f"R{n}"] = c[i + n] / entry - 1
             rows.append(row)
@@ -71,7 +72,13 @@ def summarise(d):
         ("Strong bullish 60+ (buy)", d["Score"] >= 60, +1),
         ("Bullish breakout today (buy)", (d["Breakout"] == "UP") & (d["BrkAgo"] == 0), +1),
         ("Bullish breakout + high volume (buy)", (d["Breakout"] == "UP") & (d["BrkAgo"] == 0) & (d["BrkVol"] >= 1.5), +1),
+        ("Bullish chart pattern breakout (buy)", (d["PatBias"] == "BULL") & (d["PatStatus"] == "breakout"), +1),
+        ("Bullish chart pattern forming (buy)", (d["PatBias"] == "BULL") & (d["PatStatus"] == "forming"), +1),
+        ("Bullish candlestick reversal (buy)", (d["PatBias"] == "BULL") & (d["PatStatus"] == "candle"), +1),
         ("Bearish score -40 or lower (short)", d["Score"] <= -40, -1),
+        ("Bearish chart pattern breakdown (short)", (d["PatBias"] == "BEAR") & (d["PatStatus"] == "breakout"), -1),
+        ("Bearish chart pattern forming (short)", (d["PatBias"] == "BEAR") & (d["PatStatus"] == "forming"), -1),
+        ("Bearish candlestick reversal (short)", (d["PatBias"] == "BEAR") & (d["PatStatus"] == "candle"), -1),
         ("Strong bearish -60 or lower (short)", d["Score"] <= -60, -1),
         ("Bearish breakdown today (short)", (d["Breakout"] == "DOWN") & (d["BrkAgo"] == 0), -1),
         ("Breakdown + high volume (short)", (d["Breakout"] == "DOWN") & (d["BrkAgo"] == 0) & (d["BrkVol"] >= 1.5), -1),
