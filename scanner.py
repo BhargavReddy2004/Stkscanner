@@ -499,10 +499,37 @@ def market_text(m):
     return t
 
 
+def fo_ideas(results, mkt, n=5):
+    """A short list of F&O trade ideas: strongest chart + breakout + volume + news + market agreement."""
+    d = results.copy()
+    d = d[d["Score"].abs() >= 50]
+    if d.empty:
+        return d
+    sign = d["Score"].apply(lambda x: 1 if x >= 0 else -1)
+    rank = d["Score"].abs().astype(float)
+    brk_ago = pd.to_numeric(d["BrkAgo"], errors="coerce").fillna(9)
+    brk_vol = pd.to_numeric(d["BrkVol"], errors="coerce").fillna(0)
+    same_dir = ((d["Breakout"] == "UP") & (sign > 0)) | ((d["Breakout"] == "DOWN") & (sign < 0))
+    rank += same_dir * (brk_ago.eq(0) * 15 + brk_ago.between(1, 2) * 8 + (brk_vol >= 1.5) * 10)
+    if "NewsScore" in d.columns:
+        rank += (d["NewsScore"] * sign).clip(-2, 2) * 5
+    label = (mkt or {}).get("label", "UNKNOWN")
+    if label == "BULLISH":
+        rank += sign * 5
+    elif label == "BEARISH":
+        rank -= sign * 5
+    d["Rank"] = rank
+    d = d.sort_values("Rank", ascending=False).head(n).copy()
+    d["Idea"] = d["Dir"].map({"LONG": "Buy CALL / long futures", "SHORT": "Buy PUT / short futures"})
+    d["ToSL%"] = ((d["StopLoss"] - d["Close"]).abs() / d["Close"] * 100).round(1)
+    d["ToTarget%"] = ((d["Target"] - d["Close"]).abs() / d["Close"] * 100).round(1)
+    return d
+
+
 # ----------------------------------------------------------------------------
 # 5. REPORT
 # ----------------------------------------------------------------------------
-def build_html(bull, bear, total, stamp, brk_up, brk_dn, news_up=None, news_dn=None, news_ok=False, mkt=None):
+def build_html(bull, bear, total, stamp, brk_up, brk_dn, news_up=None, news_dn=None, news_ok=False, mkt=None, fo=None):
     def table(df, colour):
         rows = ""
         for sym, r in df.iterrows():
@@ -573,6 +600,17 @@ def build_html(bull, bear, total, stamp, brk_up, brk_dn, news_up=None, news_dn=N
             f'<b>Strongest sectors:</b> {strong}<br><b>Weakest sectors:</b> {weak}</div>'
         )
 
+    fo_html = ""
+    if fo is not None and len(fo):
+        rows = ""
+        for sym, r in fo.iterrows():
+            colour = "#12805c" if r["Dir"] == "LONG" else "#c0392b"
+            rows += (f"<tr><td><b>{sym}</b></td><td style='color:{colour};font-weight:600'>{r['Idea']}</td>"
+                     f"<td>{r['Close']}</td><td>{r['StopLoss']} ({r['ToSL%']}%)</td>"
+                     f"<td>{r['Target']} ({r['ToTarget%']}%)</td><td>{r['Why']}</td></tr>")
+        fo_html = ('<h2>Top F&amp;O ideas (a starting point, not a rule)</h2><table><tr><th>Stock</th><th>Idea</th>'
+                   '<th>Price</th><th>Stop-loss</th><th>Target</th><th>Why</th></tr>' + rows + '</table>')
+
     return f"""<!DOCTYPE html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Stock Scanner</title>
@@ -587,6 +625,7 @@ th{{background:#eef0f3}} .note{{margin-top:28px;color:#889;font-size:12px}}
 <h1>Stock Scanner</h1>
 <div class="sub">{stamp} &middot; {total} stocks scanned &middot; daily charts</div>
 {mkt_html}
+{fo_html}
 <h2 style="color:#12805c">Bullish (top {len(bull)})</h2>{table(bull, '#12805c')}
 <h2 style="color:#c0392b">Bearish (top {len(bear)})</h2>{table(bear, '#c0392b')}
 <h2 style="color:#12805c">Fresh bullish breakouts ({len(brk_up)})</h2>{brk_table(brk_up, '#12805c', 'BREAKOUT')}
@@ -603,7 +642,7 @@ Not financial advice and not a guarantee. Always check the chart and use a stop-
 # ----------------------------------------------------------------------------
 # 5b. TELEGRAM ALERT (optional, used for the daily auto-run)
 # ----------------------------------------------------------------------------
-def send_telegram(bull, bear, total, data_date, html_path, brk_up, brk_dn, news_up=None, news_dn=None, mkt=None):
+def send_telegram(bull, bear, total, data_date, html_path, brk_up, brk_dn, news_up=None, news_dn=None, mkt=None, fo=None):
     token = os.environ.get("TELEGRAM_TOKEN")
     chat = os.environ.get("TELEGRAM_CHAT_ID")
     if not token or not chat:
@@ -628,7 +667,16 @@ def send_telegram(bull, bear, total, data_date, html_path, brk_up, brk_dn, news_
         return "\n".join(f"{s}  news {int(r['NewsScore']):+d}  chart {int(r['Score']):+d}  {r['Close']}"
                          for s, r in df.head(8).iterrows())
 
+    def fo_lines(df):
+        if df is None or not len(df):
+            return "none today"
+        out = []
+        for sym, r in df.iterrows():
+            out.append(f"{sym}: {r['Idea']}\n   price {r['Close']}  SL {r['StopLoss']} ({r['ToSL%']}%)  Target {r['Target']} ({r['ToTarget%']}%)")
+        return "\n".join(out)
+
     text = (f"Stock Scanner - data as of {data_date}\n{total} stocks scanned\n\n{market_text(mkt)}\n"
+            f"TOP F&O IDEAS (starting points, not rules)\n{fo_lines(fo)}\n\n"
             f"BULLISH\n{lines(bull)}\n\nBEARISH\n{lines(bear)}\n\n"
             f"BULLISH BREAKOUTS\n{brk_lines(brk_up)}\n\nBEARISH BREAKDOWNS\n{brk_lines(brk_dn)}\n\n"
             f"GOOD NEWS + GOOD CHART\n{news_lines(news_up)}\n\nBAD NEWS + WEAK CHART\n{news_lines(news_dn)}\n\n"
@@ -675,6 +723,7 @@ def main():
 
     results["Sector"] = [SECTORS.get(x, "Other") for x in results.index]
     mkt = market_overview(results, fetch_nifty())
+    fo = fo_ideas(results, mkt)
 
     folder = os.path.dirname(os.path.abspath(__file__))
     results.to_csv(os.path.join(folder, "results.csv"))
@@ -687,10 +736,12 @@ def main():
     stamp = f"Data as of {data_date} (run {datetime.now().strftime('%d %b %Y, %I:%M %p')})"
     html_path = os.path.join(folder, "report.html")
     with open(html_path, "w", encoding="utf-8") as f:
-        f.write(build_html(bull, bear, len(results), stamp, brk_up, brk_dn, news_up, news_dn, news_ok, mkt))
+        f.write(build_html(bull, bear, len(results), stamp, brk_up, brk_dn, news_up, news_dn, news_ok, mkt, fo))
 
     cols = ["Score", "Close", "StopLoss", "Target", "RSI", "Why"]
     print("\n" + market_text(mkt))
+    print("=== TOP F&O IDEAS ===")
+    print(fo[["Idea", "Close", "StopLoss", "Target", "Why"]].to_string() if len(fo) else "none today")
     print(f"\n=== BULLISH ({len(bull)}) ===")
     print(bull[cols].to_string() if len(bull) else "none today")
     print(f"\n=== BEARISH ({len(bear)}) ===")
@@ -707,7 +758,7 @@ def main():
         print(f"\n=== BAD NEWS + WEAK CHART ({len(news_dn)}) ===")
         print(news_dn[ncols].to_string() if len(news_dn) else "none")
     print(f"\nScanned {len(results)} stocks. Saved results.csv and report.html in {folder}")
-    send_telegram(bull, bear, len(results), data_date, html_path, brk_up, brk_dn, news_up, news_dn, mkt)
+    send_telegram(bull, bear, len(results), data_date, html_path, brk_up, brk_dn, news_up, news_dn, mkt, fo)
     if not os.environ.get("CI"):
         webbrowser.open("file://" + html_path)
 
