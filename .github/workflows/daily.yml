@@ -23,5 +23,5 @@ jobs:
         with:
           name: scan-results
           path: |
-            report.html
+            report.pdf
             results.csv

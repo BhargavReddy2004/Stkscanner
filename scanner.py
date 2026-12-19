@@ -9,7 +9,7 @@ It downloads daily prices for F&O stocks, scores each one from -100 (very
 bearish) to +100 (very bullish) using trend, momentum, breakout and volume,
 then saves:
     results.csv        every stock with its score and reasons
-    report.html        nicely formatted Bullish / Bearish lists (opens automatically)
+    report.pdf         nicely formatted report (opens automatically on a laptop, sent to Telegram)
 
 Want to scan other stocks?  Create a file called stocks.txt in this folder,
 one NSE symbol per line (e.g. RELIANCE), and the scanner will use that instead.
@@ -27,6 +27,7 @@ import numpy as np
 import pandas as pd
 
 from patterns import best_pattern
+from report_pdf import build_pdf
 
 # ----------------------------------------------------------------------------
 # 1. STOCK LIST  (NSE F&O stocks, edit freely or use stocks.txt)
@@ -733,7 +734,7 @@ def send_telegram(bull, bear, total, data_date, html_path, brk_up, brk_dn, news_
             requests.post(f"{base}/sendMessage", data={"chat_id": chat, "text": "\n".join(lines)[:4000]}, timeout=30)
         with open(html_path, "rb") as f:
             requests.post(f"{base}/sendDocument", data={"chat_id": chat},
-                          files={"document": ("report.html", f)}, timeout=60)
+                          files={"document": ("Stock_Scanner_Report.pdf", f)}, timeout=60)
         print("Telegram alert sent.")
     except Exception as e:
         print("Telegram failed:", e)
@@ -782,9 +783,8 @@ def main():
     brk_up = results[results["Breakout"] == "UP"].sort_values(["BrkAgo", "BrkVol"], ascending=[True, False]).head(30)
     brk_dn = results[results["Breakout"] == "DOWN"].sort_values(["BrkAgo", "BrkVol"], ascending=[True, False]).head(30)
     stamp = f"Data as of {data_date} (run {datetime.now().strftime('%d %b %Y, %I:%M %p')})"
-    html_path = os.path.join(folder, "report.html")
-    with open(html_path, "w", encoding="utf-8") as f:
-        f.write(build_html(bull, bear, len(results), stamp, brk_up, brk_dn, news_up, news_dn, news_ok, mkt, fo, pats))
+    html_path = os.path.join(folder, "report.pdf")   # (variable name kept; this is the PDF file)
+    build_pdf(html_path, stamp, len(results), mkt, fo, pats, bull, bear, brk_up, brk_dn, news_up, news_dn, news_ok)
 
     cols = ["Score", "Close", "StopLoss", "Target", "RSI", "Why"]
     print("\n" + market_text(mkt))
@@ -807,10 +807,10 @@ def main():
         print(news_up[ncols].to_string() if len(news_up) else "none")
         print(f"\n=== BAD NEWS + WEAK CHART ({len(news_dn)}) ===")
         print(news_dn[ncols].to_string() if len(news_dn) else "none")
-    print(f"\nScanned {len(results)} stocks. Saved results.csv and report.html in {folder}")
+    print(f"\nScanned {len(results)} stocks. Saved results.csv and report.pdf in {folder}")
     send_telegram(bull, bear, len(results), data_date, html_path, brk_up, brk_dn, news_up, news_dn, mkt, fo, pats)
     if not os.environ.get("CI"):
-        webbrowser.open("file://" + html_path)
+        webbrowser.open("file://" + html_path)  # opens the PDF
 
 
 if __name__ == "__main__":
