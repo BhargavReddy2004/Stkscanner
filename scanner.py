@@ -268,9 +268,167 @@ def score_stock(df):
 
 
 # ----------------------------------------------------------------------------
+# 4b. NEWS  (free RSS feeds, headline sentiment matched to stocks)
+# ----------------------------------------------------------------------------
+NAMES = {
+"RELIANCE":"reliance industries|reliance|ril","TCS":"tcs|tata consultancy","HDFCBANK":"hdfc bank",
+"ICICIBANK":"icici bank","INFY":"infosys","SBIN":"sbi|state bank of india","BHARTIARTL":"bharti airtel|airtel",
+"ITC":"itc","LT":"larsen|l&t","KOTAKBANK":"kotak mahindra bank|kotak bank","AXISBANK":"axis bank",
+"HINDUNILVR":"hindustan unilever|hul","BAJFINANCE":"bajaj finance","MARUTI":"maruti suzuki|maruti",
+"SUNPHARMA":"sun pharma","TITAN":"titan","ULTRACEMCO":"ultratech cement|ultratech","ASIANPAINT":"asian paints",
+"NTPC":"ntpc","POWERGRID":"power grid","ONGC":"ongc","TATAMOTORS":"tata motors","TATASTEEL":"tata steel",
+"JSWSTEEL":"jsw steel","ADANIENT":"adani enterprises","ADANIPORTS":"adani ports","COALINDIA":"coal india",
+"WIPRO":"wipro","HCLTECH":"hcl tech|hcltech","TECHM":"tech mahindra","NESTLEIND":"nestle india",
+"BAJAJFINSV":"bajaj finserv","BRITANNIA":"britannia","CIPLA":"cipla","DRREDDY":"dr reddy",
+"DIVISLAB":"divi's lab|divis lab","EICHERMOT":"eicher motors|royal enfield","HEROMOTOCO":"hero motocorp",
+"HINDALCO":"hindalco","GRASIM":"grasim","INDUSINDBK":"indusind bank","APOLLOHOSP":"apollo hospitals",
+"BPCL":"bpcl|bharat petroleum","TATACONSUM":"tata consumer","SBILIFE":"sbi life","HDFCLIFE":"hdfc life",
+"M&M":"mahindra & mahindra|mahindra and mahindra|m&m","BAJAJ-AUTO":"bajaj auto","SHRIRAMFIN":"shriram finance",
+"LTIM":"ltimindtree|lti mindtree","TRENT":"trent","BEL":"bharat electronics","HAL":"hindustan aeronautics",
+"ABB":"abb india","ACC":"acc cement|acc ltd","AMBUJACEM":"ambuja cement","AUROPHARMA":"aurobindo pharma",
+"BANDHANBNK":"bandhan bank","BANKBARODA":"bank of baroda","BERGEPAINT":"berger paints","BIOCON":"biocon",
+"BOSCHLTD":"bosch","CANBK":"canara bank","CHOLAFIN":"cholamandalam","COFORGE":"coforge","COLPAL":"colgate",
+"CONCOR":"container corporation|concor","CUMMINSIND":"cummins india","DABUR":"dabur","DLF":"dlf",
+"ESCORTS":"escorts kubota|escorts","FEDERALBNK":"federal bank","GAIL":"gail","GLENMARK":"glenmark",
+"GODREJCP":"godrej consumer","GODREJPROP":"godrej properties","HAVELLS":"havells","HDFCAMC":"hdfc amc",
+"ICICIGI":"icici lombard","ICICIPRULI":"icici prudential life","IDFCFIRSTB":"idfc first bank",
+"IEX":"indian energy exchange","IGL":"indraprastha gas","INDHOTEL":"indian hotels","INDIGO":"indigo|interglobe",
+"IOC":"indian oil","IRCTC":"irctc","JINDALSTEL":"jindal steel","JUBLFOOD":"jubilant foodworks",
+"LAURUSLABS":"laurus labs","LICHSGFIN":"lic housing","LUPIN":"lupin","MANAPPURAM":"manappuram","MARICO":"marico",
+"MFSL":"max financial","MPHASIS":"mphasis","MUTHOOTFIN":"muthoot finance","NAUKRI":"info edge|naukri",
+"NMDC":"nmdc","OBEROIRLTY":"oberoi realty","OFSS":"oracle financial","PAGEIND":"page industries",
+"PERSISTENT":"persistent systems","PETRONET":"petronet","PFC":"power finance corporation|pfc",
+"PIDILITIND":"pidilite","PIIND":"pi industries","PNB":"punjab national bank|pnb","POLYCAB":"polycab",
+"RECLTD":"rec ltd|rural electrification","SAIL":"steel authority|sail ltd","SIEMENS":"siemens","SRF":"srf",
+"SUNTV":"sun tv","TATACHEM":"tata chemicals","TATACOMM":"tata communications","TATAPOWER":"tata power",
+"TORNTPHARM":"torrent pharma","TVSMOTOR":"tvs motor","UBL":"united breweries","UPL":"upl","VEDL":"vedanta",
+"VOLTAS":"voltas","ZYDUSLIFE":"zydus","YESBANK":"yes bank","PAYTM":"paytm|one97",
+"POLICYBZR":"policybazaar|pb fintech","DMART":"dmart|avenue supermarts","LODHA":"lodha|macrotech",
+"DIXON":"dixon technologies","ASTRAL":"astral","ABCAPITAL":"aditya birla capital",
+}
+
+BUSINESS_FEEDS = [
+    "https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=en-IN&gl=IN&ceid=IN:en",
+    "https://economictimes.indiatimes.com/markets/stocks/rssfeeds/2146842.cms",
+    "https://economictimes.indiatimes.com/news/company/corporate-trends/rssfeeds/13357555.cms",
+    "https://www.moneycontrol.com/rss/business.xml",
+    "https://www.moneycontrol.com/rss/marketreports.xml",
+    "https://www.business-standard.com/rss/markets-106.rss",
+    "https://www.livemint.com/rss/markets",
+]
+
+POSITIVE = ["surge", "surges", "surged", "jump", "jumps", "jumped", "rally", "rallies", "rallied", "soar", "soars",
+            "soared", "gain", "gains", "gained", "record high", "all-time high", "beat", "beats", "beats estimates",
+            "profit rises", "profit jumps", "profit up", "profit surges", "net profit rose", "order win",
+            "wins order", "bags order", "secures order", "bags", "upgrade", "upgrades", "upgraded", "buy rating",
+            "target raised", "raises target", "outperform", "approval", "approved", "dividend", "bonus", "buyback",
+            "strong results", "strong demand", "growth", "expands", "expansion", "partnership", "tie-up",
+            "turnaround", "positive", "rises", "rose", "climbs", "boost", "bullish", "top pick", "accumulate"]
+NEGATIVE = ["fall", "falls", "fell", "slump", "slumps", "plunge", "plunges", "plunged", "tumble", "tumbles",
+            "crash", "crashes", "drop", "drops", "dropped", "loss", "losses", "miss", "misses", "missed",
+            "downgrade", "downgrades", "downgraded", "sell rating", "target cut", "cuts target", "underperform",
+            "probe", "fraud", "penalty", "fined", "raid", "raids", "default", "defaults", "resigns", "resigned",
+            "resignation", "recall", "banned", "weak", "decline", "declines", "declined", "layoffs",
+            "show-cause", "lawsuit", "concern", "concerns", "slowdown", "bearish", "negative", "warning",
+            "shutdown", "halt", "halted"]
+
+import re as _re
+_POS_RE = _re.compile(r"(?<![a-z0-9])(?:" + "|".join(_re.escape(w) for w in POSITIVE) + r")(?![a-z0-9])")
+_NEG_RE = _re.compile(r"(?<![a-z0-9])(?:" + "|".join(_re.escape(w) for w in NEGATIVE) + r")(?![a-z0-9])")
+
+
+def _clean(t):
+    import re
+    return re.sub(r"\s+", " ", t.lower())
+
+
+def headline_sentiment(title):
+    """+ve number = good news, -ve = bad news (capped at +-2)."""
+    t = _clean(title)
+    pos = len(_POS_RE.findall(t))
+    neg = len(_NEG_RE.findall(t))
+    return max(-2, min(2, pos - neg))
+
+
+def _fetch_rss(url, timeout=15):
+    """Return list of headline strings from an RSS feed; [] on any problem."""
+    try:
+        import requests
+        import xml.etree.ElementTree as ET
+        r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=timeout)
+        r.raise_for_status()
+        root = ET.fromstring(r.content)
+        return [(it.findtext("title") or "").strip() for it in root.iter("item") if it.findtext("title")]
+    except Exception:
+        return []
+
+
+def fetch_general_news():
+    heads, ok = [], 0
+    for u in BUSINESS_FEEDS:
+        got = _fetch_rss(u)
+        ok += 1 if got else 0
+        heads += got
+    print(f"  news: {len(heads)} headlines from {ok}/{len(BUSINESS_FEEDS)} feeds")
+    return heads
+
+
+def fetch_stock_news(symbol):
+    from urllib.parse import quote_plus
+    alias = NAMES.get(symbol, symbol.lower()).split("|")[0]
+    q = quote_plus(f'"{alias}" share OR stock when:3d')
+    return _fetch_rss(f"https://news.google.com/rss/search?q={q}&hl=en-IN&gl=IN&ceid=IN:en")
+
+
+def match_headlines(headlines, symbol):
+    import re
+    aliases = NAMES.get(symbol, symbol.lower()).split("|")
+    pats = [re.compile(r"(?<![a-z0-9])" + re.escape(a.lower()) + r"(?![a-z0-9])") for a in aliases]
+    return [h for h in headlines if any(p.search(h.lower()) for p in pats)]
+
+
+def add_news(results, demo=False):
+    """Add NewsScore / NewsCount / Headline columns to the results table."""
+    results["NewsScore"], results["NewsCount"], results["Headline"] = 0, 0, ""
+    if demo:
+        return results, True
+    general = fetch_general_news()
+    # extra per-stock searches for the stocks that matter most (best/worst charts + breakouts)
+    focus = set(results.sort_values("Score", ascending=False).head(25).index)
+    focus |= set(results.sort_values("Score").head(25).index)
+    focus |= set(results[results["Breakout"] != ""].index)
+    focus = list(focus)[:70]
+    per_stock = {}
+    for sym in focus:
+        per_stock[sym] = fetch_stock_news(sym)
+        time.sleep(0.4)
+    got_any = bool(general) or any(per_stock.values())
+    for sym in results.index:
+        heads = match_headlines(general, sym) + per_stock.get(sym, [])
+        heads = list(dict.fromkeys(heads))  # remove duplicates, keep order
+        if not heads:
+            continue
+        scored = sorted(((headline_sentiment(h), h) for h in heads), key=lambda x: -abs(x[0]))
+        total = sum(sc for sc, _ in scored)
+        results.at[sym, "NewsScore"] = int(total)
+        results.at[sym, "NewsCount"] = len(heads)
+        results.at[sym, "Headline"] = scored[0][1][:140]
+    return results, got_any
+
+
+def news_picks(results):
+    """Stocks where news and chart agree."""
+    good = results[(results["NewsScore"] >= 2) & (results["Score"] >= 20)].copy()
+    good["Combined"] = good["Score"] + 10 * good["NewsScore"]
+    bad = results[(results["NewsScore"] <= -2) & (results["Score"] <= -20)].copy()
+    bad["Combined"] = bad["Score"] + 10 * bad["NewsScore"]
+    return good.sort_values("Combined", ascending=False).head(15), bad.sort_values("Combined").head(15)
+
+
+# ----------------------------------------------------------------------------
 # 5. REPORT
 # ----------------------------------------------------------------------------
-def build_html(bull, bear, total, stamp, brk_up, brk_dn):
+def build_html(bull, bear, total, stamp, brk_up, brk_dn, news_up=None, news_dn=None, news_ok=False):
     def table(df, colour):
         rows = ""
         for sym, r in df.iterrows():
@@ -301,6 +459,33 @@ def build_html(bull, bear, total, stamp, brk_up, brk_dn):
             f"<th>Close</th><th>Volume</th><th>Score</th></tr>{rows}</table>"
         )
 
+    def news_table(df, colour):
+        if df is None or not len(df):
+            return "<p>No stock has both matching news and chart today.</p>"
+        rows = ""
+        for sym, r in df.iterrows():
+            rows += (
+                f"<tr><td><b>{sym}</b></td><td style='color:{colour};font-weight:600'>{int(r['NewsScore']):+d}</td>"
+                f"<td>{int(r['Score']):+d}</td><td>{r['Close']}</td><td>{int(r['NewsCount'])}</td>"
+                f"<td>{r['Headline']}</td></tr>"
+            )
+        return (
+            "<table><tr><th>Stock</th><th>News</th><th>Chart</th><th>Close</th><th>Stories</th>"
+            f"<th>Top headline</th></tr>{rows}</table>"
+        )
+
+    news_html = ""
+    if news_ok:
+        news_html = (
+            f'<h2 style="color:#12805c">News + chart agree: positive ({len(news_up)})</h2>{news_table(news_up, "#12805c")}'
+            f'<h2 style="color:#c0392b">News + chart agree: negative ({len(news_dn)})</h2>{news_table(news_dn, "#c0392b")}'
+            '<div class="note">News score adds up simple keyword sentiment of recent business headlines '
+            'that mention the company (positive words minus negative words). It is rough: a computer reads headlines, '
+            'not the full story. Always read the actual news before acting.</div>'
+        )
+    else:
+        news_html = '<h2>News</h2><p>News feeds could not be reached this run.</p>'
+
     return f"""<!DOCTYPE html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Stock Scanner</title>
@@ -318,6 +503,7 @@ th{{background:#eef0f3}} .note{{margin-top:28px;color:#889;font-size:12px}}
 <h2 style="color:#c0392b">Bearish (top {len(bear)})</h2>{table(bear, '#c0392b')}
 <h2 style="color:#12805c">Fresh bullish breakouts ({len(brk_up)})</h2>{brk_table(brk_up, '#12805c', 'BREAKOUT')}
 <h2 style="color:#c0392b">Fresh bearish breakdowns ({len(brk_dn)})</h2>{brk_table(brk_dn, '#c0392b', 'BREAKDOWN')}
+{news_html}
 <div class="note">Breakout = close above the previous 20-day high; breakdown = close below the previous 20-day low.
 Volume of 1.5x or more means more people took part, which makes the move more reliable.<br>Rule-based signals from trend, momentum, breakout and volume.
 Not financial advice and not a guarantee. Always check the chart and use a stop-loss.</div>
@@ -327,7 +513,7 @@ Not financial advice and not a guarantee. Always check the chart and use a stop-
 # ----------------------------------------------------------------------------
 # 5b. TELEGRAM ALERT (optional, used for the daily auto-run)
 # ----------------------------------------------------------------------------
-def send_telegram(bull, bear, total, data_date, html_path, brk_up, brk_dn):
+def send_telegram(bull, bear, total, data_date, html_path, brk_up, brk_dn, news_up=None, news_dn=None):
     token = os.environ.get("TELEGRAM_TOKEN")
     chat = os.environ.get("TELEGRAM_CHAT_ID")
     if not token or not chat:
@@ -346,10 +532,17 @@ def send_telegram(bull, bear, total, data_date, html_path, brk_up, brk_dn):
             out.append(f"{sym}  {r['Close']}  broke {r['BrkLevel']} ({when}{hv})")
         return "\n".join(out) or "none"
 
+    def news_lines(df):
+        if df is None or not len(df):
+            return "none"
+        return "\n".join(f"{s}  news {int(r['NewsScore']):+d}  chart {int(r['Score']):+d}  {r['Close']}"
+                         for s, r in df.head(8).iterrows())
+
     text = (f"Stock Scanner - data as of {data_date}\n{total} stocks scanned\n\n"
             f"BULLISH\n{lines(bull)}\n\nBEARISH\n{lines(bear)}\n\n"
             f"BULLISH BREAKOUTS\n{brk_lines(brk_up)}\n\nBEARISH BREAKDOWNS\n{brk_lines(brk_dn)}\n\n"
-            "Rule-based signals, not advice. Check the chart first.")
+            f"GOOD NEWS + GOOD CHART\n{news_lines(news_up)}\n\nBAD NEWS + WEAK CHART\n{news_lines(news_dn)}\n\n"
+            "Rule-based signals, not advice. Check the chart first.")[:4000]
     base = f"https://api.telegram.org/bot{token}"
     try:
         requests.post(f"{base}/sendMessage", data={"chat_id": chat, "text": text}, timeout=30)
@@ -388,6 +581,9 @@ def main():
     results = pd.DataFrame.from_dict(rows, orient="index").sort_values("Score", ascending=False)
     results.index.name = "Stock"
 
+    results, news_ok = add_news(results, demo=demo)
+    news_up, news_dn = news_picks(results) if news_ok else (None, None)
+
     folder = os.path.dirname(os.path.abspath(__file__))
     results.to_csv(os.path.join(folder, "results.csv"))
 
@@ -399,7 +595,7 @@ def main():
     stamp = f"Data as of {data_date} (run {datetime.now().strftime('%d %b %Y, %I:%M %p')})"
     html_path = os.path.join(folder, "report.html")
     with open(html_path, "w", encoding="utf-8") as f:
-        f.write(build_html(bull, bear, len(results), stamp, brk_up, brk_dn))
+        f.write(build_html(bull, bear, len(results), stamp, brk_up, brk_dn, news_up, news_dn, news_ok))
 
     cols = ["Score", "Close", "Change%", "RSI", "Why"]
     print(f"\n=== BULLISH ({len(bull)}) ===")
@@ -411,9 +607,15 @@ def main():
     print(brk_up[bcols].to_string() if len(brk_up) else "none")
     print(f"\n=== FRESH BEARISH BREAKDOWNS ({len(brk_dn)}) ===")
     print(brk_dn[bcols].to_string() if len(brk_dn) else "none")
+    if news_ok and news_up is not None:
+        ncols = ["Score", "NewsScore", "Close", "Headline"]
+        print(f"\n=== GOOD NEWS + GOOD CHART ({len(news_up)}) ===")
+        print(news_up[ncols].to_string() if len(news_up) else "none")
+        print(f"\n=== BAD NEWS + WEAK CHART ({len(news_dn)}) ===")
+        print(news_dn[ncols].to_string() if len(news_dn) else "none")
     print(f"\nScanned {len(results)} stocks. Saved results.csv and report.html in {folder}")
     if not demo:
-        send_telegram(bull, bear, len(results), data_date, html_path, brk_up, brk_dn)
+        send_telegram(bull, bear, len(results), data_date, html_path, brk_up, brk_dn, news_up, news_dn)
         if not os.environ.get("CI"):
             webbrowser.open("file://" + html_path)
 
