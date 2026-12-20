@@ -1,0 +1,28 @@
+name: Telegram stock Q&A
+
+on:
+  schedule:
+    # every 5 minutes, about 8:30 AM to 11:30 PM IST (03:00-17:55 UTC), every day
+    - cron: "*/5 3-17 * * *"
+  workflow_dispatch:
+
+# only one listener at a time (two would fight over Telegram's message queue)
+concurrency:
+  group: ask-bot
+  cancel-in-progress: false
+
+jobs:
+  listen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python ask_bot.py --duration 280
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
